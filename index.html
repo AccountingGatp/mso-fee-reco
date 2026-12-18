@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Calculate and reconcile monthly MSO fees for Healthnomic Partners, Sagebrush Health, and Battleborn Medical Management.">
+  <title>MSO Fee Reconciliation</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand-mark" aria-hidden="true">B</div>
+    <div>
+      <p class="eyebrow">BATTLEBORN MEDICAL MANAGEMENT</p>
+      <h1>MSO Fee Reconciliation</h1>
+    </div>
+    <span class="local-badge"><span></span> Runs locally in your browser</span>
+  </header>
+
+  <main>
+    <section class="intro">
+      <div>
+        <p class="eyebrow">MONTH-END WORKFLOW</p>
+        <h2>Calculate, compare, and prepare corrected files.</h2>
+        <p>Upload the P&amp;Ls and QuickBooks exports for the same year. Files are processed in this browser and are not uploaded to a server.</p>
+      </div>
+      <aside class="notice">
+        <strong>Nothing is imported into QuickBooks.</strong>
+        <span>Review the results and corrected workbooks before importing them yourself.</span>
+      </aside>
+    </section>
+
+    <section class="panel" aria-labelledby="inputs-heading">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">01 / INPUT FILES</p>
+          <h2 id="inputs-heading">Add the five source files</h2>
+        </div>
+        <p class="section-note">Excel (.xlsx, .xls) or CSV</p>
+      </div>
+      <div class="upload-grid">
+        <label class="upload-card" for="hn-pl">
+          <span class="upload-symbol">HN</span>
+          <span class="upload-title">HN Profit &amp; Loss</span>
+          <span class="upload-detail">Monthly columns · accrual basis</span>
+          <span class="file-name" id="hn-pl-name">Choose a file</span>
+          <input id="hn-pl" type="file" accept=".xlsx,.xls,.csv">
+        </label>
+        <label class="upload-card" for="sbh-pl">
+          <span class="upload-symbol">SBH</span>
+          <span class="upload-title">SBH Profit &amp; Loss</span>
+          <span class="upload-detail">Monthly columns · accrual basis</span>
+          <span class="file-name" id="sbh-pl-name">Choose a file</span>
+          <input id="sbh-pl" type="file" accept=".xlsx,.xls,.csv">
+        </label>
+        <label class="upload-card" for="hn-bills">
+          <span class="upload-symbol">$</span>
+          <span class="upload-title">HN bill export</span>
+          <span class="upload-detail">Vendor: Battleborn Medical Management</span>
+          <span class="file-name" id="hn-bills-name">Choose a file</span>
+          <input id="hn-bills" type="file" accept=".xlsx,.xls,.csv">
+        </label>
+        <label class="upload-card" for="sbh-bills">
+          <span class="upload-symbol">$</span>
+          <span class="upload-title">SBH bill export</span>
+          <span class="upload-detail">Vendor: Battleborn Medical Management</span>
+          <span class="file-name" id="sbh-bills-name">Choose a file</span>
+          <input id="sbh-bills" type="file" accept=".xlsx,.xls,.csv">
+        </label>
+        <label class="upload-card upload-card-wide" for="bmm-invoices">
+          <span class="upload-symbol">BMM</span>
+          <span class="upload-title">BMM invoice export</span>
+          <span class="upload-detail">Customers: HEALTHNOMIC PARTNER and SAGEBRUSH HEALTHCARE</span>
+          <span class="file-name" id="bmm-invoices-name">Choose a file</span>
+          <input id="bmm-invoices" type="file" accept=".xlsx,.xls,.csv">
+        </label>
+      </div>
+      <div class="upload-footnote">
+        <span class="info-icon" aria-hidden="true">i</span>
+        <p>The SOP requires spreadsheet exports (Excel or CSV), not a SQL database/file. Optional transaction reports are not required by this browser workflow.</p>
+      </div>
+    </section>
+
+    <section class="panel controls-panel" aria-labelledby="period-heading">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">02 / PERIOD</p>
+          <h2 id="period-heading">Choose months to process</h2>
+        </div>
+        <span class="detected-year" id="detected-year">Year detected after P&amp;Ls load</span>
+      </div>
+      <div class="month-controls">
+        <div class="month-actions">
+          <button type="button" class="text-button" id="select-all">Select all</button>
+          <span aria-hidden="true">·</span>
+          <button type="button" class="text-button" id="clear-months">Clear</button>
+        </div>
+        <div class="month-grid" id="month-grid" aria-label="Months to process"></div>
+      </div>
+      <div class="options-row">
+        <label class="checkbox-label">
+          <input type="checkbox" id="add-missing" checked>
+          <span class="custom-check" aria-hidden="true"></span>
+          Add missing bill and invoice rows for selected months
+        </label>
+        <button type="button" class="button button-primary" id="run-button" disabled>
+          Calculate &amp; prepare files <span aria-hidden="true">→</span>
+        </button>
+      </div>
+      <div class="status-message" id="status-message" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="results" id="results" hidden aria-labelledby="results-heading">
+      <div class="results-title">
+        <div>
+          <p class="eyebrow">03 / REVIEW &amp; EXPORT</p>
+          <h2 id="results-heading">Reconciliation results</h2>
+        </div>
+        <button type="button" class="button button-secondary" id="download-calc">Download calculation workbook</button>
+      </div>
+      <div class="summary-grid" id="summary-grid"></div>
+      <div class="result-block">
+        <div class="result-heading">
+          <div>
+            <h3>Monthly fee comparison</h3>
+            <p>Fees are calculated and rounded for each month independently.</p>
+          </div>
+        </div>
+        <div id="fee-tables"></div>
+      </div>
+      <div class="result-block">
+        <div class="result-heading">
+          <div>
+            <h3>Corrected export files</h3>
+            <p>Existing transaction identifiers and unrelated fields are retained.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <thead><tr><th>File</th><th>Documents changed</th><th>Net change</th><th>Download</th></tr></thead>
+            <tbody id="file-changes"></tbody>
+          </table>
+        </div>
+        <div class="table-wrap detail-table-wrap">
+          <table>
+            <thead><tr><th>File</th><th>Month</th><th>Document number</th><th>Fields updated</th><th class="numeric">Old amount</th><th class="numeric">New amount</th><th class="numeric">Change</th></tr></thead>
+            <tbody id="document-changes"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="result-block">
+        <div class="result-heading">
+          <div>
+            <h3>Checks &amp; flags</h3>
+            <p>Resolve or report each item before returning any file.</p>
+          </div>
+        </div>
+        <div id="flags-list" class="flags-list"></div>
+      </div>
+      <p class="privacy-note"><span aria-hidden="true">✓</span> All processing stays in this browser tab. No data is sent to a server.</p>
+    </section>
+    <footer>MSO fee workflow · HN 5% · SBH 29% · Built to follow the provided SOP</footer>
+  </main>
+</body>
+</html>
