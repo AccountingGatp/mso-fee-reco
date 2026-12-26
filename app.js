@@ -207,7 +207,7 @@ function parseProfitLoss(fileData, entity) {
 
 const COLUMN_ALIASES = {
   id: ["qbid", "quickbooksid"],
-  number: ["billno", "invoiceno", "documentnumber"],
+  number: ["number", "billno", "invoiceno", "documentnumber"],
   date: ["billdate", "invoicedate", "date"],
   dueDate: ["duedate"],
   amount: ["categorylineamount", "productserviceamount", "amount"],
@@ -730,3 +730,302 @@ function init() {
 }
 
 document.addEventListener("DOMContentLoaded", init);
+/* ADDITIONAL SUPPORT FOR SIMPLIFIED QB REPORTS */
+
+(() => {
+  // Additional column aliases
+  COLUMN_ALIASES.number.push("num", "transactionnumber");
+  COLUMN_ALIASES.customer.push("name");
+  COLUMN_ALIASES.balance.push("openbalance");
+  COLUMN_ALIASES.categoryAccount.push("category");
+  COLUMN_ALIASES.transactionType = ["transactiontype"];
+
+  // Preserve existing functions
+  const originalParseInvoices = parseInvoices;
+  const originalParseBills = parseBills;
+  const originalCorrectionSummary = correctionSummary;
+  const originalDownloadOutput = downloadOutput;
+
+  function prepareReport(table, type) {
+    table.reportOnly = true;
+
+    // Process only MSO fee transactions
+    table.records = table.records.filter(record => {
+      const fields = ["number", "memo", "item", "categoryAccount"];
+      const isMSO = fields.some(key => {
+        const value = normalize(rowValue(record, table, key));
+        return value.includes("msofee");
+      });
+
+      const transactionType = normalize(
+        rowValue(record, table, "transactionType")
+      );
+
+      return isMSO &&
+        (!transactionType || transactionType === type);
+    });
+
+    return table;
+  }
+
+  // Support simplified invoice reports
+  parseInvoices = function(fileData) {
+    let table;
+
+    try {
+      table = originalParseInvoices(fileData);
+
+      if (table.columns.id != null) return table;
+
+    } catch (error) {
+      table = findTable(
+        fileData.workbook,
+        fileData.fileName,
+        ["number", "date", "amount", "customer"]
+      );
+    }
+
+    return prepareReport(table, "invoice");
+  };
+
+  // Support simplified bill reports
+  parseBills = function(fileData) {
+    let table;
+
+    try {
+      table = originalParseBills(fileData);
+
+      if (table.columns.id != null) return table;
+
+    } catch (error) {
+      table = findTable(
+        fileData.workbook,
+        fileData.fileName,
+        ["number", "date", "amount"]
+      );
+    }
+
+    return prepareReport(table, "bill");
+  };
+
+  // Preserve the original reconciliation process
+  correctionSummary = function(
+    table, pnl, entity, type, addMissing
+  ) {
+    const result = originalCorrectionSummary(
+      table,
+      pnl,
+      entity,
+      type,
+      table.reportOnly ? false : addMissing
+    );
+
+    if (table.reportOnly) {
+      result.flags.push({
+        type: "warning",
+        text: `${table.fileName}: Simplified report.
+        Missing columns are optional. Results are for
+        reconciliation only, not direct QB import.
+        Missing transactions require a detailed export.
+        Review all payment balances separately.`
+      });
+
+      // Do not report changes to nonexistent columns
+      const optionalFields = {
+        "Product/Service Rate": "rate",
+        "Class": "class",
+        "Balance": "balance"
+      };
+
+      result.changes.forEach(change => {
+        change.fields = change.fields
+          .split(", ")
+          .filter(field =>
+            !optionalFields[field] ||
+            table.columns[optionalFields[field]] != null
+          )
+          .join(", ");
+      });
+
+      result.changes = result.changes.filter(
+        change => change.fields
+      );
+    }
+
+    return result;
+  };
+
+  // Clearly identify review-only workbooks
+  downloadOutput = function(output) {
+    if (!output.table.reportOnly) {
+      return originalDownloadOutput(output);
+    }
+
+    const name = output.table.fileName
+      .replace(/\.(xlsx|xls|csv)$/i, "");
+
+    XLSX.writeFile(
+      output.table.workbook,
+      `${name} (Review Only).xlsx`
+    );
+  };
+
+})();
+
+//
+/* ADDITIONAL SUPPORT FOR EXCEL FORMULAS */
+
+(() => {
+  const originalParseProfitLoss = parseProfitLoss;
+
+  parseProfitLoss = function(fileData, entity) {
+    const wb = fileData.workbook;
+    const name = wb.SheetNames[0];
+    const source = wb.Sheets[name];
+    const sheet = { ...source };
+    const cache = new Map();
+    const active = new Set();
+
+    function calculate(address) {
+      address = address.replace(/\$/g, "").toUpperCase();
+
+      if (cache.has(address)) return cache.get(address);
+
+      if (active.has(address)) {
+        throw new Error("Circular formula: " + address);
+      }
+
+      const cell = source[address];
+
+      if (!cell || (cell.f == null && cell.v == null)) {
+        return 0;
+      }
+
+      // Handle ordinary numerical values
+      if (cell.f == null) {
+        if (cell.t === "e" || !Number.isFinite(Number(cell.v))) {
+          throw new Error("Invalid numeric cell: " + address);
+        }
+
+        return Number(cell.v);
+      }
+
+      active.add(address);
+
+      try {
+        const formula = cell.f
+          .replace(/^=/, "")
+          .replace(/\s/g, "");
+
+        const tokens = formula.match(
+          /\$?[A-Z]+\$?\d+|(?:\d+(?:\.\d*)?|\.\d+)(?:E[+-]?\d+)?|[()+*/-]/gi
+        ) || [];
+
+        if (tokens.join("") !== formula) {
+          throw new Error("Unsupported formula: " + address);
+        }
+
+        let i = 0;
+
+        function factor() {
+          const t = tokens[i++];
+
+          if (t === "+") return factor();
+          if (t === "-") return -factor();
+
+          if (t === "(") {
+            const n = expression();
+
+            if (tokens[i++] !== ")") {
+              throw new Error("Invalid parentheses");
+            }
+
+            return n;
+          }
+
+          if (/^\$?[A-Z]+\$?\d+$/i.test(t || "")) {
+            return calculate(t);
+          }
+
+          if (t !== undefined && Number.isFinite(Number(t))) {
+            return Number(t);
+          }
+
+          throw new Error("Invalid formula: " + address);
+        }
+
+        function term() {
+          let n = factor();
+
+          while (tokens[i] === "*" || tokens[i] === "/") {
+            const op = tokens[i++];
+            const rhs = factor();
+
+            n = op === "*" ? n * rhs : n / rhs;
+          }
+
+          return n;
+        }
+
+        function expression() {
+          let n = term();
+
+          while (tokens[i] === "+" || tokens[i] === "-") {
+            const op = tokens[i++];
+            const rhs = term();
+
+            n = op === "+" ? n + rhs : n - rhs;
+          }
+
+          return n;
+        }
+
+        const value = expression();
+
+        if (i !== tokens.length || !Number.isFinite(value)) {
+          throw new Error("Invalid formula result: " + address);
+        }
+
+        cache.set(address, value);
+        return value;
+
+      } finally {
+        active.delete(address);
+      }
+    }
+
+    // Recalculate Excel formulas
+    for (const [address, cell] of Object.entries(source)) {
+      if (address.startsWith("!") || !cell || cell.f == null) {
+        continue;
+      }
+
+      sheet[address] = {
+        t: "n",
+        v: calculate(address)
+      };
+    }
+
+    // Run existing MSO calculation logic
+    const result = originalParseProfitLoss({
+      ...fileData,
+      workbook: {
+        ...wb,
+        Sheets: {
+          ...wb.Sheets,
+          [name]: sheet
+        }
+      }
+    }, entity);
+
+    // Prevent incorrect zero-value corrections
+    if (result.months.every(m => m.base === 0)) {
+      throw new Error(
+        fileData.fileName +
+        ": All revenue bases are zero. Verify the P&L before continuing."
+      );
+    }
+
+    return result;
+  };
+})();
